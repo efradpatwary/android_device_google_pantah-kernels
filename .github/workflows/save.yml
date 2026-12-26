@@ -1,0 +1,49 @@
+name: save-kernel
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -e
+          wget -q -O f.zip https://dl.google.com/dl/android/aosp/panther-bp3a.251005.004.b2-factory-571b002d.zip
+          sha256sum f.zip | grep '^571b002d'
+          unzip -q f.zip
+          unzip -q */image-panther-*.zip boot.img dtbo.img vendor_kernel_boot.img vendor_dlkm.img system_dlkm.img
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg mk
+          python3 mk/unpack_bootimg.py --boot_img boot.img --out boot
+          python3 mk/unpack_bootimg.py --boot_img vendor_kernel_boot.img --out vkb
+          git clone --depth 1 -b lineage-23.2 https://github.com/LineageOS/android_device_google_pantah-kernels out
+          K=$PWD/out/6.1
+          mkdir -p x/v x/s x/r
+          debugfs -R "rdump / x/v" vendor_dlkm.img
+          debugfs -R "rdump / x/s" system_dlkm.img
+          lz4 -dc vkb/vendor_ramdisk00 | (cd x/r && cpio -idm)
+          find x -type f -name '*.ko' -exec cp -f {} $K/ \;
+          cp boot.img dtbo.img $K/
+          cp vkb/dtb $K/gs201.dtb
+          cp boot/kernel $K/Image.lz4
+          for f in $K/*modules.load; do
+            for m in $(cat $f); do test -f $K/$(basename $m); done
+          done
+          cd out
+          cat > pixel7.xml <<'EOF'
+          <manifest>
+            <remote name="lineage-gh" fetch="https://github.com/LineageOS" />
+            <remote name="muppets-gh" fetch="https://github.com/TheMuppets" />
+            <remote name="mine" fetch="https://github.com/efradpatwary" />
+            <project path="device/google/pantah" name="android_device_google_pantah" remote="lineage-gh" revision="lineage-23.2" />
+            <project path="device/google/gs201" name="android_device_google_gs201" remote="lineage-gh" revision="lineage-23.2" />
+            <project path="device/google/gs-common" name="android_device_google_gs-common" remote="lineage-gh" revision="lineage-23.2" />
+            <project path="device/google/panther" name="android_device_google_panther" remote="lineage-gh" revision="lineage-23.2" />
+            <project path="device/google/pantah-kernels" name="android_device_google_pantah-kernels" remote="mine" revision="lunaris-panther" />
+            <project path="vendor/google/panther" name="proprietary_vendor_google_panther" remote="muppets-gh" revision="lineage-23.2" />
+          </manifest>
+          EOF
+          rm -rf .git
+          git init -q -b lunaris-panther
+          git add -A -f
+          git -c user.name=efradpatwary -c user.email=efradpatwary11@proton.me commit -qm "panther BP3A kernel prebuilts"
+          git push https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git lunaris-panther
